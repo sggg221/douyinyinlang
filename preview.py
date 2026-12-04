@@ -1,29 +1,33 @@
-"""Read-only public preview. Never accepts real data, credentials, or room IDs."""
-import os,json
-from pathlib import Path
-from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
+"""Render launcher for the tested V0.2 server source distribution.
+Unpack and verify the original server.py before running it.
+Without a configured data source, use a fresh empty database, never old records.
+"""
+import os, gzip, hashlib, tempfile, runpy, re, py_compile
 from urllib.parse import urlsplit
+from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-EMPTY={"mode":"live","name":"主播","room":"","health":{"state":"未配置数据源","last":None,"error":"","transport":"未连接","roomConnection":"未配置"},"history":[],"session":None,"total":None,"online":None,"peak":None,"viewers":None,"likes":None,"quantity":0,"unknown":0,"gifts":[],"recent":[],"series":[],"onlineSeries":[]}
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        p=urlsplit(self.path).path
-        if p=="/":
-            b=(ROOT/"index.html").read_bytes(); ct="text/html; charset=utf-8"
-        elif p=="/api/data":
-            b=json.dumps(EMPTY,ensure_ascii=False).encode(); ct="application/json; charset=utf-8"
-        elif p=="/healthz":
-            b=b'{"ok":true,"mode":"preview"}'; ct="application/json"
-        else:
-            self.send_error(404); return
-        self.send_response(200)
-        self.send_header("Content-Type",ct)
-        self.send_header("Cache-Control","no-store")
-        self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Length",str(len(b)))
-        self.end_headers()
-        try: self.wfile.write(b)
-        except (BrokenPipeError,ConnectionResetError): pass
-    def log_message(self,*args): pass
-if __name__=="__main__":
-    ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","8000"))),Handler).serve_forever()
+source=gzip.decompress((ROOT/"server-v02.py.gz").read_bytes())
+if hashlib.sha256(source).hexdigest()!="18364745e093a5aa290b72d5db71ad6b8a11e3ee33d1de7c9232cb4fd7dec661":
+    raise SystemExit("Server source integrity check failed")
+(ROOT/"server.py").write_bytes(source)
+py_compile.compile(str(ROOT/"server.py"),doraise=True)
+room=os.environ.get("ROOM_ID","")
+upstream=os.environ.get("DYHUB_URL","")
+password=os.environ.get("DASHBOARD_PASSWORD","")
+os.environ["HOST"]="0.0.0.0"
+if room or upstream:
+    if not (re.fullmatch(r"\d{1,32}",room) and urlsplit(upstream).scheme in ("http","https") and urlsplit(upstream).hostname and len(password)>=16):
+        raise SystemExit("Live mode requires an authorized upstream, numeric ROOM_ID, and DASHBOARD_PASSWORD of at least 16 characters.")
+    runpy.run_path(str(ROOT/"server.py"),run_name="__main__")
+else:
+    os.environ["DB_PATH"]=str(Path(tempfile.mkdtemp(prefix="ledger-preview-"))/"preview.db")
+    import server
+    server.init()
+    print("Live Ledger V0.2 ready; no upstream configured; empty preview database",flush=True)
+    class PreviewHandler(server.Handler):
+        def do_GET(self):
+            if self.path=="/healthz":
+                body=b'{"ok":true,"backend":"v0.2","source":"unconfigured"}'
+                self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Cache-Control","no-store");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
+            super().do_GET()
+    server.ThreadingHTTPServer(("0.0.0.0",server.PORT),PreviewHandler).serve_forever()
