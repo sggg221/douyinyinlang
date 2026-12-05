@@ -33,7 +33,7 @@ class Socket:
         self.buf=b""
         try:
             key=base64.b64encode(os.urandom(16)).decode()
-            path="/ws?"+urllib.parse.urlencode({"types":"gift,room,like,roomStatus"})
+            path="/ws?"+urllib.parse.urlencode({"roomId":server.ROOM,"types":"gift,room,like,roomStatus"})
             host=u.netloc
             if "\r" in TOKEN or "\n" in TOKEN: raise ValueError("Invalid token")
             req=(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nX-Collector-Token: {TOKEN}\r\n\r\n")
@@ -128,6 +128,7 @@ def normalize(e):
     return e
 def connect_target():
     accounts=request("/api/accounts").get("accounts",[])
+    print("Collector HTTP authorization succeeded; account login present:", any(isinstance(a,dict) and a.get("hasLogin") for a in accounts),flush=True)
     if not any(isinstance(a,dict) and a.get("hasLogin") for a in accounts):
         server.health.update(state="等待授权登录",transport="采集服务已认证",roomConnection="未订阅",error="采集器尚未配置有效抖音登录态")
         return False
@@ -137,28 +138,48 @@ def connect_target():
     if status not in ("live","connecting"):
         body={"roomId":server.ROOM}
         if ACCOUNT:body["accountId"]=ACCOUNT
-        request("/api/rooms/connect",body)
+        result=request("/api/rooms/connect",body)
+        info=result.get("room") or {}
+        status=info.get("status") or "not reported"
+    print("Target room subscription status:",str(status)[:40],flush=True)
+    server.health.update(roomConnection=str(status))
     return True
 def worker():
+    # Allow the separately deployed collector to finish its initial startup.
+    time.sleep(8)
     while True:
         ws=None
         try:
             server.health.update(state="连接采集服务",transport="连接中",error="")
+            ready=request("/healthz",authenticated=False)
+            if not ready.get("alive"):
+                raise OSError("collector not ready")
+            # Authenticate HTTP first, then open the room-scoped event stream.
+            request("/api/accounts")
             ws=Socket()
+            print("Room-scoped WebSocket handshake succeeded",flush=True)
             if not connect_target():
-                ws.close();return
-            server.health.update(state="等待真实事件",transport="已连接",roomConnection="已订阅",error="")
+                print("Collector login state not available; no room subscription",flush=True)
+                return
+            server.health.update(state="等待真实事件",transport="已连接",error="")
+            count=0
             for raw in ws.messages():
                 try:
                     e=normalize(json.loads(raw))
-                    if e:server.event(e)
+                    if e:
+                        server.event(e)
+                        count+=1
+                        if count==1 or count%100==0:
+                            print("Accepted target-room events:",count,"last type:",e.get("type"),flush=True)
                 except (ValueError,TypeError,OverflowError):
                     server.mark_gap("上游事件格式错误，可能漏记")
             raise OSError("stream closed")
         except Denied:
-            server.health.update(state="等待采集授权",transport="鉴权失败",roomConnection="未订阅",error="请在 Render 配置对应采集密钥")
+            print("Collector authorization rejected; stopped",flush=True)
+            server.health.update(state="等待采集授权",transport="鉴权失败",roomConnection="未订阅",error="采集密钥未获服务器认可")
             return
         except Exception as exc:
+            print("Collector connection error:",type(exc).__name__, "HTTP status:",getattr(exc,"code","-"),flush=True)
             server.health.update(state="断线重连",transport="断开",error=type(exc).__name__)
             server.mark_gap("采集连接中断，可能漏记")
         finally:
