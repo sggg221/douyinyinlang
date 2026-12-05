@@ -15,11 +15,13 @@ room=os.environ.get("ROOM_ID","")
 upstream=os.environ.get("DYHUB_URL","")
 password=os.environ.get("DASHBOARD_PASSWORD","")
 os.environ["HOST"]="0.0.0.0"
-if room or upstream:
+if upstream:
     if not (re.fullmatch(r"\d{1,32}",room) and urlsplit(upstream).scheme in ("http","https") and urlsplit(upstream).hostname and len(password)>=16):
         raise SystemExit("Live mode requires an authorized upstream, numeric ROOM_ID, and DASHBOARD_PASSWORD of at least 16 characters.")
     runpy.run_path(str(ROOT/"server.py"),run_name="__main__")
 else:
+    if room and not re.fullmatch(r"\d{1,32}",room):
+        raise SystemExit("Invalid ROOM_ID")
     os.environ["DB_PATH"]=str(Path(tempfile.mkdtemp(prefix="ledger-preview-"))/"preview.db")
     import server
     server.init()
