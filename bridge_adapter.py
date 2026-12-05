@@ -147,6 +147,7 @@ def connect_target():
 def worker():
     # Allow the separately deployed collector to finish its initial startup.
     time.sleep(8)
+    delay=60
     while True:
         ws=None
         try:
@@ -169,6 +170,7 @@ def worker():
                     if e:
                         server.event(e)
                         count+=1
+                        if e.get("type") in ("gift","room"):delay=60
                         if count==1 or count%100==0:
                             print("Accepted target-room events:",count,"last type:",e.get("type"),flush=True)
                 except (ValueError,TypeError,OverflowError):
@@ -178,10 +180,19 @@ def worker():
             print("Collector authorization rejected; stopped",flush=True)
             server.health.update(state="等待采集授权",transport="鉴权失败",roomConnection="未订阅",error="采集密钥未获服务器认可")
             return
+        except urllib.error.HTTPError as exc:
+            print("Collector HTTP status:",exc.code,flush=True)
+            if exc.code==429:
+                server.health.update(state="采集受限，已停止请求",transport="断开",roomConnection="未确认",error="HTTP 429，请确认服务限制解除后再恢复采集")
+                server.mark_gap("请求受限，停止采集，记录不完整")
+                return
+            server.health.update(state="采集服务暂不可用",transport="断开",error="HTTP "+str(exc.code))
+            server.mark_gap("采集服务不可用，可能漏记")
         except Exception as exc:
-            print("Collector connection error:",type(exc).__name__, "HTTP status:",getattr(exc,"code","-"),flush=True)
+            print("Collector connection error:",type(exc).__name__,flush=True)
             server.health.update(state="断线重连",transport="断开",error=type(exc).__name__)
             server.mark_gap("采集连接中断，可能漏记")
         finally:
             if ws:ws.close()
-        time.sleep(15)
+        time.sleep(delay)
+        delay=min(delay*2,900)
